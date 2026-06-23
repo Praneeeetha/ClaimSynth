@@ -1,0 +1,48 @@
+i want to build the entire project from the beginning 
+original project: https://github.com/mxpoliakov/MisSynth
+research paper: https://arxiv.org/pdf/2510.26345
+
+this is the original research paper, understand these,  give me some modifications, advancements, removing limitations ,add novelty to our project
+
+build the project from scratch, give me what to do to build this project from beginning to end.
+The Roadmap*
+* Outline a step-by-step implementation plan (e.g., Step 1: Data Preprocessing, Step 2: Model Baseline, Step 3: Integrating Advancement, etc.).
+* Wait for my approval to start Step 1.
+
+ Iterative Implementation (The Loop)*
+For every step in the roadmap, follow this strict loop:
+1.  *Theory:* Briefly explain what we are doing in this step and why (link it back to the research paper).
+2.  *Code:* Provide the code for this step only.
+3.  *Explanation:* Explain the syntax and logic so I can answer questions during my viva/defense.
+4.  *Verification:* Tell me how to test this specific part to ensure no errors.
+5.  *Stop:* *STOP* and ask: "Did this work? Do you have any doubts, or shall we proceed to the next step?"
+
+*Constraints:*
+* If I encounter an error, help me debug it before moving on.
+* Keep the code clean and modular.
+* Always highlight the difference between "Original Approach" and "Our Advanced Approach."
+this is a degree project and marks will be awarded based on the plagiarism
+Iterative Implementation (The Loop)*
+For every step in the roadmap, follow this strict loop:
+1.  *Theory:* Briefly explain what we are doing in this step and why.
+2.  *Code:* Provide the code for this step only.
+3.  *Explanation:* Explain the syntax and logic so I can answer questions during my viva/defense.
+4.  *Verification:* Tell me how to test this specific part to ensure no errors.
+5.  *Stop:* *STOP* and ask: "Did this work? Do you have any doubts, or shall we proceed to the next step?"
+
+*Constraints:*
+* If I encounter an error, help me debug it before moving on.
+* Keep the code clean and modular.
+* Always highlight the difference between "Original Approach" and "Our Advanced Approach."
+
+add modifications for my project
+Hybrid (Static + Live): Combines offline MISSCI data with Live Web RAG. Your system dynamically fetches real-time evidence from trusted domains (Nature, CDC, WHO, pubmed) to ground claims in broader consensus.
+Agentic Critic (LLM-as-a-Judge): You added a verification loop. A "Critic" agent reviews every generated fallacy against the definition and the claim, rejecting hallucinations before they enter the dataset.
+The Live Detector(take an input of claim and find the logical fallacy and explain the reason)
+use a ui for this
+name of my project title submitted
+ClaimSynth: Hybrid Retrieval-Augmented Generation for Logical Fallacy Detection in Scientific Misinformation
+and the project must create the large dataset(by creating synthetic data) as i have mentioned it in my abstract submitted
+tell me difference between the original and my project, what are the modifications that i have to do in the project for novelty, removing limitaions, add advancements, give modificatoins for degree project
+
+build the project from scratch and implement, use pubmedbert embeddings, ollama mistral model for api, project build on windows vscode.

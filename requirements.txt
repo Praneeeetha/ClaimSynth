@@ -1,0 +1,39 @@
+langchain
+langchain-community
+langchain-huggingface
+langchain-core
+requests
+beautifulsoup4
+pypdf
+lorem
+scikit-learn
+rouge-score
+numpy
+streamlit
+chromadb
+
+# AI & LLM Interface
+ollama
+
+# Web Framework (UI)
+streamlit
+pandas
+
+# RAG & Vector Database (The Core)
+langchain
+langchain-community
+langchain-core
+langchain-huggingface
+langchain-chroma
+chromadb
+
+# Embeddings & Search
+sentence-transformers
+duckduckgo-search
+
+# Hardware Support (CPU Optimization for MedCPT)
+torch
+
+pypdf
+beautifulsoup4
+requests

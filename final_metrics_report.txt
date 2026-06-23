@@ -1,0 +1,38 @@
+
+======================================================================
+🏆 CLAIMSYNTH: ADVANCED EVALUATION RESULTS 🏆
+======================================================================
+
+📊 1. SYSTEM EFFICIENCY & COMPLIANCE
+----------------------------------------
+Average Inference Latency:   0.07 seconds / claim
+Agent JSON Compliance Rate:  13.33% (Successful strict format outputs)
+
+📈 2. ADVANCED IMBALANCED METRICS
+----------------------------------------
+Matthews Correlation (MCC):  0.0847  (Ranges -1 to +1; High = excellent)
+Cohen's Kappa (Agreement):   0.0392  (Measures true intelligence beyond chance)
+
+🎯 3. STANDARD CLASSIFICATION REPORT
+----------------------------------------
+Overall Accuracy:            6.67%
+
+Detailed Class Breakdown:
+                                        precision    recall  f1-score   support
+
+                             Ambiguity       0.00      0.00      0.00         6
+                 Biased Sample Fallacy       0.00      0.00      0.00         8
+             Causal Oversimplification       0.50      0.08      0.14        12
+                       Complex Fallacy       0.00      0.00      0.00         0
+       Fallacy of Division/Composition       1.00      0.11      0.20         9
+                  Fallacy of Exclusion       0.50      0.15      0.23        20
+False Dilemma / Affirming the Disjunct       0.00      0.00      0.00         1
+                     False Equivalence       0.00      0.00      0.00        13
+                  Hasty Generalization       0.00      0.00      0.00         5
+               Impossible Expectations       0.00      0.00      0.00         1
+
+                              accuracy                           0.07        75
+                             macro avg       0.20      0.03      0.06        75
+                          weighted avg       0.33      0.07      0.11        75
+
+======================================================================

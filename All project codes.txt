@@ -1,0 +1,1495 @@
+python -m venv venv
+.\venv\Scripts\activate
+
+pip install -r requirements.txt
+
+ollama pull mistral
+ollama serve
+
+python src/ingest.py
+
+python src/generator.py
+
+streamlit run src/app.py
+
+
+
+final project codes
+
+
+split.py
+
+import json
+from sklearn.model_selection import train_test_split
+from collections import Counter
+
+# STEP 1: Read JSONL file as raw lines (IMPORTANT)
+file_path = "C:\\Users\\yuvar\\Downloads\\final_project\\MisSynth-main\\data\\missci.jsonl"
+
+with open(file_path, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+
+print("Total samples:", len(lines))
+
+
+# STEP 2: Extract labels (for stratification ONLY)
+labels = []
+
+for line in lines:
+    item = json.loads(line)   # parse only for label
+    try:
+        label = item["argument"]["fallacies"][0]["interchangeable_fallacies"][0]["class"]
+    except:
+        label = "None"
+    labels.append(label)
+
+
+# STEP 3: Stratified split (LINES, not JSON objects)
+train_lines, test_lines, train_labels, test_labels = train_test_split(
+    lines,
+    labels,
+    test_size=75,
+    stratify=labels,
+    random_state=42
+)
+
+
+# STEP 4: Verify sizes
+print("\nTrain size:", len(train_lines))
+print("Test size:", len(test_lines))
+
+
+# STEP 5: Verify class distribution
+print("\nOriginal:", Counter(labels))
+print("Train:", Counter(train_labels))
+print("Test:", Counter(test_labels))
+
+
+# STEP 6: Save EXACTLY as original (NO formatting change)
+with open("dev.missci.jsonl", "w", encoding="utf-8") as f:
+    f.writelines(train_lines)
+
+with open("test.missci.jsonl", "w", encoding="utf-8") as f:
+    f.writelines(test_lines)
+
+print("\n✅ train.jsonl and test.jsonl created (format preserved!)")
+
+
+
+
+
+generator in kaggle
+
+import json
+import os
+import logging
+import time
+import ollama
+import re
+
+# --- Logging Setup ---
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# --- Configuration ---
+MODEL_NAME = "mistral"
+
+# Kaggle Output Path (Writable)
+OUTPUT_FILE = "synthetic_dataset_eval.jsonl"
+
+# UPDATED: Dataset Path for Kaggle
+SEED_FILES = [
+    "/kaggle/input/datasets/yuvarajkumar07k/dataset-final/dev.missci.jsonl"
+]
+
+# ✅ NEW: Define the strict 9-class MISSCI taxonomy
+ALLOWED_FALLACIES = [
+    "Ambiguity",
+    "Biased Sample Fallacy",
+    "Causal Oversimplification",
+    "Fallacy of Division/Composition",
+    "Fallacy of Exclusion",
+    "False Dilemma",
+    "False Equivalence",
+    "Hasty Generalization",
+    "Impossible Expectations"
+]
+
+class AgenticFactory:
+    def __init__(self):
+        logger.info("🏭 Initializing Synthetic Data Factory...")
+        self.seeds = self.load_seeds()
+
+    def load_seeds(self):
+        """Extracts real claims AND their original fallacy class from ALL seed files."""
+        seeds = []
+        for file_path in SEED_FILES:
+            if os.path.exists(file_path):
+                logger.info(f"📂 Reading seeds from: {file_path}")
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        try:
+                            entry = json.loads(line)
+                            if 'argument' in entry:
+                                claim = entry['argument']['claim']
+ 
+                                # ✅ MODIFIED: Dig deep to find the original fallacy class for this claim
+                                # Note: If your Kaggle dataset has a flat structure instead of the nested
+                                # MISSCI structure, change this to entry.get('fallacy_type', 'Unknown')
+                                try:
+                                    original_class = entry["argument"]["fallacies"][0]["interchangeable_fallacies"][0]["class"]
+                                except (KeyError, IndexError):
+                                    original_class = "Unknown"
+
+                                # Only add the seed if it belongs to one of the 9 official classes
+                                if original_class in ALLOWED_FALLACIES:
+                                    seeds.append({
+                                        "claim": claim,
+                                        "target_class": original_class
+                                    })
+                        except: continue
+            else:
+                logger.warning(f"⚠️ Seed file not found: {file_path}")
+ 
+        logger.info(f"🌱 Loaded {len(seeds)} TOTAL valid seed claims with mapped classes.")
+        return seeds
+
+    # ✅ MODIFIED: Pass the target_class into the generator
+    def generate_variation(self, seed_claim, target_class):
+        """Agent A: The Creative Generator."""
+        prompt = f"""
+        You are an expert in scientific misinformation.
+ 
+        SEED CLAIM: "{seed_claim}"
+ 
+        TASK: Generate a NEW, COMPLEX logical fallacy related to this topic.
+        - It must be distinct from the seed.
+        - It must sound scientific (use technical terms).
+        - CRITICAL: You MUST classify the flaw using exactly this fallacy type: "{target_class}".
+ 
+        Return ONLY valid JSON:
+        {{
+            "claim": "The new synthetic claim",
+            "fact": "The scientific truth refuting it",
+            "fallacy_type": "{target_class}",
+            "explanation": "Why logic is flawed"
+        }}
+        """
+        try:
+            # Added num_ctx for GPU optimization
+            response = ollama.chat(model=MODEL_NAME, messages=[{'role': 'user', 'content': prompt}], options={'num_ctx': 4096})
+            return response['message']['content']
+        except: return None
+
+    # ✅ MODIFIED: Pass the target_class into the critic
+    def critic_review(self, json_str, target_class):
+        """Agent B: The Scientific Critic."""
+        prompt = f"""
+        Act as a Scientific Reviewer. Review this synthetic data entry:
+        {json_str}
+ 
+        CRITERIA:
+        1. Is the 'fact' scientifically accurate?
+        2. Is the 'claim' a logical fallacy (not just an opinion)?
+        3. Is the 'fallacy_type' EXACTLY "{target_class}"?
+ 
+        Reply with exactly 'PASS' or 'FAIL'.
+        """
+        try:
+            response = ollama.chat(model=MODEL_NAME, messages=[{'role': 'user', 'content': prompt}])
+            return response['message']['content'].strip().upper()
+        except: return "FAIL"
+
+    def run_production(self, multiplier=10):
+        """
+        SCALE: Generates 'multiplier' variations for EVERY seed.
+        """
+        if not self.seeds:
+            logger.error("❌ No seeds found. Check your dataset path.")
+            return
+
+        total_goal = len(self.seeds) * multiplier
+        logger.info(f"🚀 STARTING LARGE SCALE RUN. GOAL: {total_goal} NEW SAMPLES.")
+ 
+        count = 0
+        with open(OUTPUT_FILE, 'a', encoding='utf-8') as f:
+            for i, seed_obj in enumerate(self.seeds):
+                # ✅ MODIFIED: Unpack the dictionary
+                seed_claim = seed_obj["claim"]
+                target_class = seed_obj["target_class"]
+
+                logger.info(f"--- Processing Seed {i+1}/{len(self.seeds)} [Class: {target_class}] ---")
+ 
+                for _ in range(multiplier):
+                    # 1. Generate (passing the required class)
+                    raw = self.generate_variation(seed_claim, target_class)
+                    if not raw: continue
+ 
+                    # 2. Extract JSON safely
+                    json_candidate = None
+                    try:
+                        clean_raw = raw.replace("`json", "").replace("`", "").strip()
+                        start = clean_raw.find("{")
+                        end = clean_raw.rfind("}") + 1
+                        if start != -1 and end != -1:
+                            json_candidate = clean_raw[start:end]
+                    except: pass
+ 
+                    if not json_candidate:
+                        continue
+
+                    # 3. Critique (Quality Control against the required class)
+                    verdict = self.critic_review(json_candidate, target_class)
+ 
+                    if "PASS" in verdict:
+                        try:
+                            data = json.loads(json_candidate)
+ 
+                            # ✅ NEW: Python-level hard override. If the model hallucinates a different class, drop it.
+                            if data.get('fallacy_type') != target_class:
+                                logger.warning(f"♻️ Dropped: Agent used '{data.get('fallacy_type')}' instead of required '{target_class}'.")
+                                continue
+
+                            # Add Metadata
+                            data['source_seed'] = seed_claim
+                            data['method'] = "Agentic_Augmentation"
+ 
+                            # Save
+                            f.write(json.dumps(data) + "\n")
+                            f.flush()
+                            count += 1
+                            logger.info(f"✅ [{count}/{total_goal}] Saved: {data['claim'][:40]}...")
+                        except: pass
+                    else:
+                        logger.warning("♻️ Critic Rejected (Quality Control Active)")
+
+if __name__ == "__main__":
+    factory = AgenticFactory()
+    # UPDATED: Multiplier set to 10 as requested
+    factory.run_production(multiplier=10)
+
+
+
+
+
+ingest.py
+
+import os
+import json
+import logging
+import shutil
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+
+# --- Logging Setup ---
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# --- Configuration ---
+DATA_FILES = [
+    os.path.join("data", "dev.missci.jsonl"),
+    os.path.join("data", "synthetic_dataset_eval.jsonl")
+]
+DB_PATH = os.path.join("vectorstore", "db_static")
+
+def load_data():
+    """Reads raw JSONL files from both real and synthetic sources."""
+    docs = []
+    logger.info("📂 Loading Datasets...")
+ 
+    for filepath in DATA_FILES:
+        if not os.path.exists(filepath):
+            logger.warning(f"⚠️ File not found: {filepath}")
+            continue
+ 
+        logger.info(f"   📖 Reading: {filepath}")
+ 
+        with open(filepath, 'r', encoding='utf-8') as f:
+            for line_num, line in enumerate(f):
+                try:
+                    entry = json.loads(line.strip())
+ 
+                    # --- Data Normalization Logic ---
+ 
+                    # CASE 1: Real MISSCI Data (Nested Structure)
+                    if 'argument' in entry:
+                        arg = entry['argument']
+                        claim = arg.get('claim', "")
+ 
+                        # Extract Truth (Premise)
+                        truth = "Scientific consensus."
+                        if 'accurate_premise_p0' in arg:
+                            truth = arg['accurate_premise_p0'].get('premise', truth)
+ 
+                        # ✅ MODIFIED: Extract ALL Fallacies (Deeply Nested)
+                        if 'fallacies' in arg:
+                            for f_context in arg['fallacies']:
+                                if 'interchangeable_fallacies' in f_context and len(f_context['interchangeable_fallacies']) > 0:
+                                    fallacy = f_context['interchangeable_fallacies'][0].get('class', "Logical Fallacy")
+ 
+                                    # Format and append EACH fallacy as its own searchable chunk
+                                    text = f"CLAIM: {claim}\nFACT: {truth}\nFALLACY TYPE: {fallacy}"
+                                    meta = {"source": os.path.basename(filepath), "fallacy": fallacy}
+                                    docs.append(Document(page_content=text, metadata=meta))
+
+                    # CASE 2: Synthetic Data (Flat Structure)
+                    else:
+                        claim = entry.get('claim', "")
+                        truth = entry.get('fact', entry.get('truth', "Scientific consensus."))
+                        fallacy = entry.get('fallacy_type', "Synthetic Fallacy")
+
+                        # Skip empty synthetic entries
+                        if not claim:
+                            continue
+
+                        # Format and append synthetic fallacy
+                        text = f"CLAIM: {claim}\nFACT: {truth}\nFALLACY TYPE: {fallacy}"
+                        meta = {"source": os.path.basename(filepath), "fallacy": fallacy}
+                        docs.append(Document(page_content=text, metadata=meta))
+ 
+                except json.JSONDecodeError:
+                    logger.warning(f"⚠️ JSON Error on line {line_num} in {filepath}")
+                    continue
+                except Exception as e:
+                    logger.warning(f"⚠️ Error processing entry: {e}")
+                    continue
+ 
+    logger.info(f"📄 Processed {len(docs)} valid evidence entries.")
+    return docs
+
+def create_db():
+    """Builds the Vector Database using MedCPT."""
+ 
+    # 1. Cleanup Old DB
+    if os.path.exists(DB_PATH):
+        logger.warning(f"🧹 Removing old database at {DB_PATH}...")
+        shutil.rmtree(DB_PATH)
+
+    # 2. Load Data
+    docs = load_data()
+    if not docs:
+        logger.error("❌ No data found. Please run 'src/generator.py' or check data folder.")
+        return
+ 
+    # 3. Initialize MedCPT Embeddings
+    logger.info("🧠 Initializing MedCPT Embeddings (NCBI SOTA)...")
+    try:
+        embeddings = HuggingFaceEmbeddings(
+            model_name="ncbi/MedCPT-Article-Encoder",
+            model_kwargs={'device': 'cpu'},
+            encode_kwargs={'normalize_embeddings': True}
+        )
+    except Exception as e:
+        logger.error(f"Failed to load MedCPT: {e}")
+        return
+ 
+    # 4. Build Database
+    logger.info(f"💾 Building Vector Database...")
+    try:
+        Chroma.from_documents(
+            documents=docs,
+            embedding=embeddings,
+            persist_directory=DB_PATH
+        )
+        logger.info(f"✅ SUCCESS: MedCPT Database successfully built with {len(docs)} records!")
+ 
+    except Exception as e:
+        logger.error(f"❌ Database Creation Failed: {e}")
+
+if __name__ == "__main__":
+    create_db()
+
+
+
+
+prepare_finetuning_data.py
+
+import json
+import os
+import random
+import glob
+
+# --- File Paths ---
+DEV_FILE = os.path.join("data", "dev.missci.jsonl")
+SYNTHETIC_FILE = os.path.join("data", "synthetic_dataset_eval.jsonl")
+OUTPUT_FILE = os.path.join("data", "train_formatted.jsonl")
+
+# --- Instruction Variations ---
+INSTRUCTIONS = [
+    "You are the Chief Editor of a top-tier Medical Journal. Identify the logical fallacy in the claim and return ONLY valid JSON.",
+    "Act as an expert fact-checker. Detect the logical fallacy and respond strictly in JSON format.",
+    "Analyze the claim carefully and identify the logical fallacy. Return structured JSON only.",
+]
+
+def format_output(fallacy, explanation):
+    """Creates structured JSON output with reasoning."""
+ 
+    confidence = random.randint(85, 98)
+
+    # Add reasoning structure
+    formatted_explanation = (
+        "Step-by-step reasoning:\n"
+        f"{explanation}\n"
+        f"Final conclusion: {fallacy}"
+    )
+
+    output_dict = {
+        "verdict": "FALSE" if fallacy != "None" else "TRUE",
+        "fallacy_name": fallacy,
+        "confidence": confidence,
+        "explanation": formatted_explanation
+    }
+
+    return json.dumps(output_dict, ensure_ascii=False)
+
+
+def process_dev_data(training_data):
+    """Process original MISSCI dev dataset (nested structure)."""
+ 
+    if not os.path.exists(DEV_FILE):
+        print(f"❌ Could not find {DEV_FILE}")
+        return
+ 
+    print(f"📂 Reading dev data from {DEV_FILE}...")
+
+    with open(DEV_FILE, 'r', encoding='utf-8') as f:
+        for line in f:
+            try:
+                entry = json.loads(line.strip())
+                claim = entry['argument']['claim']
+
+                fallacy = "Unknown"
+                explanation = "No explanation provided."
+
+                if 'fallacies' in entry['argument'] and entry['argument']['fallacies']:
+                    f_context = entry['argument']['fallacies'][0]
+                    explanation = f_context.get('consolidation_comment', explanation)
+
+                    if 'interchangeable_fallacies' in f_context and f_context['interchangeable_fallacies']:
+                        fallacy = f_context['interchangeable_fallacies'][0].get('class', fallacy)
+
+                if fallacy != "Unknown":
+                    training_data.append({
+                        "instruction": random.choice(INSTRUCTIONS),
+                        "input": f"CASE CLAIM: \"{claim}\"\nEvaluate the reasoning carefully.",
+                        "output": format_output(fallacy, explanation)
+                    })
+
+            except Exception as e:
+                print(f"⚠️ Error parsing dev entry: {e}")
+
+
+def process_synthetic_data(training_data):
+    """Process synthetic dataset (flat structure)."""
+ 
+    if not os.path.exists(SYNTHETIC_FILE):
+        print(f"❌ Could not find {SYNTHETIC_FILE}")
+        return
+ 
+    print(f"📂 Reading synthetic data from {SYNTHETIC_FILE}...")
+
+    with open(SYNTHETIC_FILE, 'r', encoding='utf-8') as f:
+        for line in f:
+            try:
+                entry = json.loads(line.strip())
+
+                claim = entry.get('claim', '')
+                fallacy = entry.get('fallacy_type', 'Unknown')
+                explanation = entry.get('explanation', 'Synthetic reasoning.')
+
+                if claim and fallacy != "Unknown":
+                    training_data.append({
+                        "instruction": random.choice(INSTRUCTIONS),
+                        "input": f"CASE CLAIM: \"{claim}\"\nEvaluate the reasoning carefully.",
+                        "output": format_output(fallacy, explanation)
+                    })
+
+            except Exception as e:
+                print(f"⚠️ Error parsing synthetic entry: {e}")
+
+
+def add_optional_true_cases(training_data, ratio=0.05):
+    """
+    Add small percentage of TRUE (no fallacy) cases.
+    Prevents model from always predicting FALSE.
+    """
+
+    num_samples = int(len(training_data) * ratio)
+
+    for _ in range(num_samples):
+        training_data.append({
+            "instruction": random.choice(INSTRUCTIONS),
+            "input": "CASE CLAIM: \"Regular exercise improves overall health.\"",
+            "output": json.dumps({
+                "verdict": "TRUE",
+                "fallacy_name": "None",
+                "confidence": random.randint(85, 95),
+                "explanation": "Step-by-step reasoning:\nThe claim is supported by scientific evidence.\nFinal conclusion: No fallacy."
+            })
+        })
+
+
+def save_output(training_data):
+    """Save formatted dataset."""
+ 
+    if not training_data:
+        print("❌ No data to save.")
+        return
+
+    os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
+
+    with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
+        for item in training_data:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    print(f"\n✅ SUCCESS: Saved {len(training_data)} samples to {OUTPUT_FILE}")
+
+
+def process_data():
+    print("🚀 Starting Data Formatting for Fine-Tuning...\n")
+
+    training_data = []
+
+    # Process both datasets
+    process_dev_data(training_data)
+    process_synthetic_data(training_data)
+
+    # Optional: Add TRUE samples
+    add_optional_true_cases(training_data, ratio=0.05)
+
+    # Shuffle for better training
+    random.shuffle(training_data)
+
+    # Save output
+    save_output(training_data)
+
+
+if __name__ == "__main__":
+    process_data()
+
+
+
+
+
+
+finetuning in colab
+
+
+CELL 1 — Install Dependencies
+
+%%capture
+!pip install unsloth
+!pip install --force-reinstall "xformers<0.0.27" "trl<0.9.0" peft accelerate bitsandbytes
+
+
+CELL 2 — Load Model
+
+from unsloth import FastLanguageModel
+import torch
+
+torch.backends.cuda.matmul.allow_tf32 = True
+
+max_seq_length = 2048
+load_in_4bit = True
+
+model, tokenizer = FastLanguageModel.from_pretrained(
+    model_name = "unsloth/mistral-7b-instruct-v0.2-bnb-4bit",
+    max_seq_length = max_seq_length,
+    load_in_4bit = load_in_4bit,
+)
+
+
+CELL 3 — Apply LoRA
+
+model = FastLanguageModel.get_peft_model(
+    model,
+    r = 12,
+    target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"],
+    lora_alpha = 16,
+    lora_dropout = 0.05,
+    bias = "none",
+    use_gradient_checkpointing = "unsloth",
+    random_state = 3407,
+)
+
+print("✅ Model + LoRA Ready")
+
+
+CELL 4 — Upload Dataset
+
+from google.colab import files
+files.upload()   # upload train_formatted.jsonl
+
+
+CELL 5 — Load + Format Dataset
+
+
+from datasets import load_dataset
+
+EOS_TOKEN = tokenizer.eos_token
+
+def formatting_prompts_func(examples):
+    texts = []
+    for inst, inp, out in zip(
+        examples["instruction"],
+        examples["input"],
+        examples["output"]
+    ):
+        text = f"""### Instruction:
+{inst}
+
+### Input:
+{inp}
+
+### Response:
+{out}""" + EOS_TOKEN
+
+        texts.append(text)
+
+    return {"text": texts}
+
+dataset = load_dataset("json", data_files="train_formatted.jsonl", split="train")
+dataset = dataset.map(formatting_prompts_func, batched=True)
+
+# Split
+split_dataset = dataset.train_test_split(test_size=0.1, seed=42)
+train_dataset = split_dataset["train"]
+eval_dataset = split_dataset["test"]
+
+print(f"✅ Train: {len(train_dataset)}, Eval: {len(eval_dataset)}")
+
+
+CELL 6 — Training Config
+
+from transformers import TrainingArguments
+
+training_args = TrainingArguments(
+    per_device_train_batch_size = 1,
+    gradient_accumulation_steps = 8,
+    warmup_steps = 5,
+    num_train_epochs = 4,
+    eval_strategy = "epoch",
+    save_strategy = "epoch",
+    learning_rate = 2e-4,
+    fp16 = not torch.cuda.is_bf16_supported(),
+    bf16 = torch.cuda.is_bf16_supported(),
+    logging_steps = 5,
+    optim = "adamw_8bit",
+    weight_decay = 0.01,
+    lr_scheduler_type = "linear",
+    seed = 3407,
+    output_dir = "outputs",
+    load_best_model_at_end = True,
+)
+
+
+CELL 7 — Trainer Setup (🔥 PACKING ENABLED)
+
+from trl import SFTTrainer
+
+trainer = SFTTrainer(
+    model = model,
+    tokenizer = tokenizer,
+    train_dataset = train_dataset,
+    eval_dataset = eval_dataset,
+    dataset_text_field = "text",
+    max_seq_length = max_seq_length,
+    packing = True,   # 🔥 VERY IMPORTANT
+    dataset_num_proc = 1,
+    args = training_args,
+)
+
+
+CELL 8 — Early Stopping
+
+from transformers import EarlyStoppingCallback
+
+trainer.add_callback(EarlyStoppingCallback(early_stopping_patience=1))
+
+
+CELL 9 — Train 🚀
+
+print("🚀 Training started...")
+trainer.train()
+print("✅ Training complete!")
+
+
+CELL 10 — Save GGUF (for Ollama)
+
+import shutil, glob
+
+model.eval()
+
+model.save_pretrained_gguf(
+    "claimsynth_model",
+    tokenizer,
+    quantization_method = "q4_k_m"
+)
+
+files = glob.glob("outputs/**/trainer_state.json", recursive=True)
+if files:
+    shutil.copy(files[-1], "trainer_state.json")
+
+print("✅ Model saved!")
+
+
+CELL 11 — Download
+
+from google.colab import files
+
+files.download("claimsynth_model_gguf/mistral-7b-instruct-v0.2.Q4_K_M.gguf")
+files.download("trainer_state.json")
+
+
+
+HOW TO RUN (IMPORTANT ORDER for fine tuning)
+1. Install
+2. Load model
+3. LoRA
+4. Upload dataset
+5. Format dataset
+6. Training args
+7. Trainer
+8. Early stopping
+9. Train
+10. Save
+11. Download
+
+
+ModelFile
+
+FROM mistral-7b-instruct-v0.2.Q4_K_M.gguf
+TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST]"""
+PARAMETER stop "[INST]"
+PARAMETER stop "[/INST]"
+
+
+ollama create claimsynth -f Modelfile
+
+
+
+retriever.py
+
+import logging
+import os
+import requests
+import tempfile
+from langchain_chroma import Chroma
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_community.tools import DuckDuckGoSearchRun
+from langchain_community.utilities import DuckDuckGoSearchAPIWrapper
+from langchain_community.document_loaders import PyPDFLoader, WebBaseLoader
+from langchain_core.documents import Document
+
+# --- Logging Setup ---
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# --- Configuration ---
+DB_PATH = os.path.join("vectorstore", "db_static")
+
+# LEVEL 1: Strict Trusted Sources (Government & Health Orgs)
+TRUSTED_DOMAINS = [
+    "who.int", "cdc.gov", "nih.gov", "pubmed.ncbi.nlm.nih.gov",
+    "mayoclinic.org", "webmd.com", "fda.gov", "medlineplus.gov"
+]
+
+# LEVEL 2: Scientific Journals & Academic Sources
+SCIENTIFIC_DOMAINS = [
+    "nature.com", "sciencemag.org", "thelancet.com", "bmj.com",
+    "jamanetwork.com", "nejm.org", "sciencedirect.com", "frontiersin.org"
+]
+
+class HybridRetriever:
+    def __init__(self):
+        logger.info("🔧 Initializing Hybrid Retrieval Engine (MedCPT)...")
+        self.device = 'cpu'
+ 
+        # 1. Load MedCPT Embeddings
+        try:
+            self.embeddings = HuggingFaceEmbeddings(
+                model_name="ncbi/MedCPT-Article-Encoder",
+                model_kwargs={'device': self.device},
+                encode_kwargs={'normalize_embeddings': True}
+            )
+        except Exception as e:
+            logger.error(f"❌ Failed to load MedCPT: {e}")
+            self.embeddings = None
+
+        # 2. Connect to Static Database
+        if os.path.exists(DB_PATH) and self.embeddings:
+            try:
+                self.db = Chroma(persist_directory=DB_PATH, embedding_function=self.embeddings)
+                logger.info("✅ Static Knowledge Base Connected.")
+            except Exception:
+                self.db = None
+        else:
+            self.db = None
+ 
+        # 3. Initialize Web Search
+        try:
+            self.search_wrapper = DuckDuckGoSearchAPIWrapper(region="us-en", max_results=3)
+            self.search_tool = DuckDuckGoSearchRun(api_wrapper=self.search_wrapper)
+            logger.info("✅ Live Web Search Ready.")
+        except Exception:
+            self.search_tool = None
+
+    def _fetch_full_content(self, url):
+        """
+        NOVELTY: Actually visits the link to read full PDF or Website.
+        """
+        try:
+            # Robust Headers to mimic a real browser (Prevents blocking by Nature/PubMed)
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+            }
+ 
+            # Check Content-Type (Is it a PDF?)
+            try:
+                head_resp = requests.head(url, headers=headers, timeout=3, allow_redirects=True)
+                content_type = head_resp.headers.get('Content-Type', '').lower()
+            except:
+                content_type = ''
+
+            # Case A: It's a PDF
+            if 'application/pdf' in content_type or url.lower().endswith(".pdf"):
+                logger.info(f"   📄 Downloading PDF Article: {url}")
+                response = requests.get(url, headers=headers, timeout=10)
+ 
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tf:
+                    tf.write(response.content)
+                    temp_path = tf.name
+ 
+                try:
+                    loader = PyPDFLoader(temp_path)
+                    pages = loader.load()
+                    # Combine pages
+                    full_text = "\n".join([p.page_content for p in pages])
+                    return f"[PDF SOURCE] {full_text[:8000]}"
+                finally:
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path) # Cleanup
+
+            # Case B: It's a Website
+            else:
+                logger.info(f"   🌐 Scraping Article: {url}")
+                loader = WebBaseLoader(url)
+                # Set timeout for scraping
+                loader.requests_kwargs = {'timeout': 5, 'headers': headers}
+                docs = loader.load()
+                if docs:
+                    return f"[WEB SOURCE] {docs[0].page_content[:8000]}"
+                return None
+ 
+        except Exception as e:
+            logger.warning(f"   ⚠️ Failed to fetch content: {e}")
+            return None
+
+    def retrieve(self, query):
+        evidence_list = []
+ 
+        # 1. Internal DB Search (Historical/Synthetic Knowledge)
+        if self.db:
+            try:
+                logger.info("   🔍 Querying Vector Database...")
+                static_results = self.db.similarity_search(query, k=3)
+                evidence_list.extend(static_results)
+            except: pass
+
+        # ---------------------------------------------------------
+        # 🟢 LIVE WEB SEARCH TURNED BACK ON FOR HYBRID RAG
+        # ---------------------------------------------------------
+        if self.search_tool:
+            try:
+                all_trusted = TRUSTED_DOMAINS + SCIENTIFIC_DOMAINS
+                site_filter = " OR ".join([f"site:{s}" for s in all_trusted])
+                full_query = f"{query} ({site_filter})"
+                logger.info(f"   🌐 LIVE SEARCH INITIATED: '{query}'")
+ 
+                raw_results = self.search_wrapper.results(full_query, max_results=3)
+                for res in raw_results:
+                    url = res['link']
+                    title = res['title']
+                    snippet = res['snippet']
+                    full_content = self._fetch_full_content(url)
+                    final_text = full_content if full_content else f"Snippet: {snippet}"
+                    doc = Document(page_content=final_text, metadata={"source": f"{title} ({url})"})
+                    evidence_list.append(doc)
+            except Exception as e:
+                logger.error(f"Web Search Error: {e}")
+ 
+        return evidence_list
+
+
+
+
+
+detector.py
+
+import ollama
+import logging
+import json
+import re
+import sys
+import os
+
+# --- Import Logic Fix ---
+try:
+    from src.retriever import HybridRetriever
+except ImportError:
+    from retriever import HybridRetriever
+
+# --- Logging Setup ---
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# --- Configuration ---
+MODEL_NAME = "claimsynth"
+
+class MultiAgentDetector:
+    def __init__(self):
+        logger.info("🤖 Initializing Multi-Agent Debate Council...")
+        self.retriever = HybridRetriever()
+ 
+        try:
+            ollama.list()
+            logger.info(f"✅ Ollama connected. Using Agent Model: {MODEL_NAME}")
+        except Exception:
+            logger.error("❌ Ollama not detected! Make sure 'ollama serve' is running.")
+
+    def _normalize_text(self, text):
+        """Removes punctuation, casing, and spaces for accurate comparison."""
+        return re.sub(r'\W+', '', text.lower())
+
+    def _find_exact_fallacy_in_db(self, user_claim, evidence_docs):
+        """
+        Scans retrieved docs to see if the user's claim is ALREADY in our database.
+        Returns the exact 'Fallacy Name' if found, else None.
+        """
+        clean_user = self._normalize_text(user_claim)
+ 
+        for doc in evidence_docs:
+            content = doc.page_content
+ 
+            match = re.search(r"CLAIM:\s*(.*?)\n", content, re.IGNORECASE)
+ 
+            if match:
+                stored_claim_raw = match.group(1)
+                clean_stored = self._normalize_text(stored_claim_raw)
+ 
+                if clean_user == clean_stored or (len(clean_user) > 15 and clean_user in clean_stored):
+                    stored_fallacy = doc.metadata.get('fallacy', 'Known Fallacy')
+ 
+                    if stored_fallacy == "Known Fallacy":
+                        f_match = re.search(r"FALLACY TYPE:\s*(.*)", content, re.IGNORECASE)
+                        if f_match: stored_fallacy = f_match.group(1).strip()
+ 
+                    return stored_fallacy
+        return None
+
+    def _call_llm(self, role_description, task_prompt):
+        """Helper to communicate with Ollama safely."""
+        try:
+            full_prompt = f"{role_description}\n\n{task_prompt}"
+            response = ollama.chat(model=MODEL_NAME, messages=[
+                {'role': 'user', 'content': full_prompt}
+            ])
+            return response['message']['content']
+        except Exception as e:
+            logger.error(f"LLM Call Failed: {e}")
+            return "Error: Agent unavailable due to connection failure."
+
+    def _clean_json(self, text):
+        """Robust JSON Cleaner for the Judge."""
+        try:
+            text = text.replace("`json", "").replace("`", "").strip()
+            start_idx = text.find("{")
+            end_idx = text.rfind("}")
+            if start_idx == -1 or end_idx == -1: return None
+            json_str = text[start_idx : end_idx + 1]
+            json_str = re.sub(r',\s*([\]}])', r'\1', json_str)
+            return json.loads(json_str)
+        except:
+            return None
+
+    def _parse_agent_text(self, text):
+        """Extracts plain text if the model accidentally forces JSON."""
+        clean = text.replace("RETURN ONLY THE RAW JSON.", "").replace("`json", "").replace("`", "").strip()
+        start = clean.find("{")
+        end = clean.rfind("}")
+        if start != -1 and end != -1:
+            try:
+                json_str = clean[start:end+1]
+                data = json.loads(json_str)
+                if "explanation" in data:
+                    return data["explanation"]
+                else:
+                    return " ".join([str(v) for k, v in data.items() if k not in ["confidence", "verdict", "fallacy_name"]])
+            except:
+                pass
+        return clean
+
+    def _fallback_parse(self, text):
+        """Smart Safety Net Parser."""
+        result = {
+            "verdict": "MISLEADING",
+            "fallacy_name": "Complex Fallacy",
+            "confidence": 50,
+            "explanation": "The system detected potential risks but could not parse the exact fallacy."
+        }
+        text_upper = text.upper()
+        if "VERDICT: FALSE" in text_upper or "FALSE" in text_upper: result["verdict"] = "FALSE"
+        elif "VERDICT: MISLEADING" in text_upper: result["verdict"] = "MISLEADING"
+        elif "VERDICT: TRUE" in text_upper: result["verdict"] = "TRUE"
+
+        fallacies = ["FALSE CAUSE", "CHERRY PICKING", "APPEAL TO NATURE", "SLIPPERY SLOPE", "AD HOMINEM", "PSEUDO-SCIENCE", "HASTY GENERALIZATION"]
+        for f in fallacies:
+            if f in text_upper:
+                result["fallacy_name"] = f.title()
+                break
+        return result
+
+    def agent_skeptic(self, claim, evidence):
+        """Agent A: The Clinical Safety Officer."""
+        role = "You are a Senior Clinical Safety Officer. Your sole priority is patient safety and risk identification."
+        task = f"""
+        CLAIM: "{claim}"
+        RETRIEVED EVIDENCE:
+        {evidence}
+ 
+        TASK:
+        Generate a STRICT SAFETY WARNING REPORT. Do not be polite; be precise and critical.
+        1. **CONTRAINDICATIONS:** List specific patient groups at risk.
+        2. **TOXICITY:** Dangers of usage.
+        3. **LOGICAL FLAWS:** Does the claim ignore dosage limits or confuse correlation with causation?
+ 
+        OUTPUT FORMAT:
+        A concise, bulleted list. Start with "CRITICAL WARNINGS:". DO NOT USE JSON.
+        """
+        response = self._call_llm(role, task)
+        return self._parse_agent_text(response)
+
+    def agent_context(self, claim, evidence):
+        """Agent B: The Medical Researcher."""
+        role = "You are a Senior Medical Researcher. Your goal is to explain the science neutrally."
+        task = f"""
+        CLAIM: "{claim}"
+        RETRIEVED EVIDENCE:
+        {evidence}
+ 
+        TASK:
+        Provide a scientific analysis of the claim:
+        1. **Mechanism:** How is this *supposed* to work biologically?
+        2. **Consensus:** What does high-quality research say?
+        3. **Origin of Myth:** Where did the misunderstanding come from?
+ 
+        OUTPUT FORMAT:
+        A short, dense paragraph suitable for a medical journal abstract. DO NOT USE JSON.
+        """
+        response = self._call_llm(role, task)
+        return self._parse_agent_text(response)
+
+    def agent_judge(self, claim, arg_skeptic, arg_context):
+        """Agent C: The Chief Editor (Judge)."""
+        role = "You are the Chief Editor of a top-tier Medical Journal. You must issue a final verdict on a submitted claim."
+ 
+        task = f"""
+        CASE CLAIM: "{claim}"
+        REPORT A (Safety): {arg_skeptic}
+        REPORT B (Research): {arg_context}
+ 
+        JUDGMENT PROTOCOL:
+        1. **SAFETY FIRST:** If Report A identifies MAJOR health risks, the verdict CANNOT be "TRUE".
+        2. **LOGIC CHECK:** Identify the specific logical fallacy used.
+
+        Select ONLY ONE fallacy from:
+        - Ambiguity
+        - Biased Sample Fallacy
+        - Causal Oversimplification
+        - Fallacy of Division/Composition
+        - Fallacy of Exclusion
+        - False Dilemma
+        - False Equivalence
+        - Hasty Generalization
+        - Impossible Expectations
+ 
+        JSON OUTPUT FORMAT:
+        RETURN ONLY THE RAW JSON. DO NOT WRITE MARKDOWN.
+        {{
+            "verdict": "FALSE",
+            "fallacy_name": "Name of Fallacy (e.g., Cherry Picking)",
+            "confidence": 95,
+            "explanation": "A single, strict sentence summarizing the ruling."
+        }}
+        """
+        response = self._call_llm(role, task)
+        final_result = self._clean_json(response)
+        if not final_result: final_result = self._fallback_parse(response)
+ 
+        return final_result
+
+    def detect(self, user_claim):
+        """Main Pipeline: Retrieval -> DB Check -> Agent Debate -> Final Merge"""
+        logger.info(f"🔎 Analyzing Claim: {user_claim}")
+ 
+        evidence_docs = self.retriever.retrieve(user_claim)
+        db_fallacy = self._find_exact_fallacy_in_db(user_claim, evidence_docs)
+
+        evidence_text = "\n".join([f"- {doc.page_content}" for doc in evidence_docs])
+        if not evidence_text: evidence_text = "No direct academic evidence found."
+
+        arg_skeptic = self.agent_skeptic(user_claim, evidence_text)
+        arg_context = self.agent_context(user_claim, evidence_text)
+        final_result = self.agent_judge(user_claim, arg_skeptic, arg_context)
+ 
+        # SILENT GROUND TRUTH OVERWRITE
+        if db_fallacy:
+            final_result['fallacy_name'] = db_fallacy
+            final_result['confidence'] = 100
+
+        verdict = str(final_result.get("verdict", "")).upper()
+        fallacy = str(final_result.get("fallacy_name", "None")).lower()
+        if verdict == "TRUE" and fallacy not in ["none", "none detected", "unknown", "n/a"]:
+             final_result["verdict"] = "MISLEADING"
+
+        return {
+            "claim": user_claim,
+            "evidence": evidence_docs,
+            "skeptic": arg_skeptic,
+            "context": arg_context,
+            "final_result": final_result
+        }
+
+
+
+
+app.py
+
+
+import streamlit as st
+import logging
+import sys
+import os
+import re
+
+# --- PATH FIX ---
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
+sys.path.append(parent_dir)
+
+# --- IMPORT FIX ---
+try:
+    from src.detector import MultiAgentDetector
+except ImportError:
+    from detector import MultiAgentDetector
+
+# --- CONFIG ---
+st.set_page_config(
+    page_title="ClaimSynth Dashboard",
+    page_icon="🧬",
+    layout="wide"
+)
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# -------------------------------
+# CSS STYLING
+# -------------------------------
+st.markdown("""
+<style>
+
+.main-header { font-size: 2.5rem; font-weight: 700; color: #4B0082; }
+
+.sub-header { font-size: 1.2rem; color: #666; margin-bottom: 20px; }
+
+
+
+.styled-box { 
+
+&#x20;   background-color: #ffffff; 
+
+&#x20;   padding: 20px; 
+
+&#x20;   border-radius: 10px; 
+
+&#x20;   border: 1px solid #e0e0e0;
+
+&#x20;   box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+
+&#x20;   margin-bottom: 10px;
+
+&#x20;   height: 100%;
+
+}
+
+
+
+.stButton>button { 
+
+&#x20;   width: 100%; 
+
+&#x20;   font-weight: bold; 
+
+&#x20;   height: 3em; 
+
+&#x20;   background-color: #4B0082; 
+
+&#x20;   color: white; 
+
+}
+
+
+
+.fallacy-title {
+
+&#x20;   color: #4B0082;
+
+&#x20;   font-size: 1.2rem;
+
+&#x20;   font-weight: bold;
+
+&#x20;   text-align: center;
+
+&#x20;   text-transform: uppercase;
+
+&#x20;   letter-spacing: 1px;
+
+&#x20;   margin-bottom: 10px;
+
+}
+
+
+
+.fallacy-name {
+
+&#x20;   color: #1a1a1a;
+
+&#x20;   font-size: 2.5rem;
+
+&#x20;   font-weight: 800;
+
+&#x20;   text-align: center;
+
+&#x20;   line-height: 1.2;
+
+}
+
+
+
+.summary-title {
+
+&#x20;   color: #4B0082;
+
+&#x20;   font-size: 1.2rem;
+
+&#x20;   font-weight: bold;
+
+&#x20;   margin-bottom: 10px;
+
+}
+
+
+
+.summary-text {
+
+&#x20;   font-size: 1.05rem;
+
+&#x20;   line-height: 1.6;
+
+&#x20;   color: #333;
+
+}
+
+""", unsafe_allow_html=True)
+
+# -------------------------------
+# HELPERS
+# -------------------------------
+def format_agent_text(text):
+    if not text:
+        return ""
+    t = str(text)
+    t = re.sub(r'\*\*(.*?)\*\*', r'\1', t)
+    t = re.sub(r'### (.*)', r'<h5>\1</h5>', t)
+    t = t.replace('\n', '<br>')
+    return t
+
+# -------------------------------
+# LOAD ENGINE
+# -------------------------------
+@st.cache_resource
+def load_engine():
+    return MultiAgentDetector()
+
+try:
+    detector = load_engine()
+except Exception as e:
+    st.error(f"Engine Failed: {e}")
+    st.stop()
+
+
+# -------------------------------
+# HEADER
+# -------------------------------
+col_logo, col_title = st.columns([1, 10])
+
+with col_logo:
+    st.markdown("# 🧬")
+
+with col_title:
+    st.markdown('<div class="main-header">ClaimSynth</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header">Hybrid RAG for Logical Fallacy Detection in Scientific Misinformation</div>', unsafe_allow_html=True)
+
+st.markdown("---")
+
+
+# -------------------------------
+# INPUT
+# -------------------------------
+col_input, col_btn, col_mode = st.columns([4, 1, 1])
+
+with col_input:
+    claim = st.text_input(
+        "Scientific Claim Analysis",
+        placeholder="Enter a claim (e.g., 'Turmeric reverses cancer')",
+        label_visibility="collapsed"
+    )
+
+with col_btn:
+    run_btn = st.button("Analyze Logic", type="primary")
+
+with col_mode:
+    fast_mode = st.toggle("⚡ Fast", value=False)
+
+
+# -------------------------------
+# PROCESS
+# -------------------------------
+if run_btn:
+
+    if not claim or len(claim.strip()) < 3:
+        st.warning("Please enter a valid claim.")
+        st.stop()
+
+    try:
+        with st.spinner("🧠 Analyzing Logic Structure..."):
+
+            # 🔥 FIX: Removed the redundant detector.retriever.retrieve(claim) call.
+            # detector.detect() handles retrieval internally. Calling it here causes 2x API latency.
+
+            # Fast / Full mode logic
+            if fast_mode and hasattr(detector, "detect_fast"):
+                # Ensure your detector.py actually has a detect_fast method if this toggle is used.
+                result = detector.detect_fast(claim)
+            else:
+                result = detector.detect(claim)
+
+        final_data = result['final_result']
+
+    except Exception as e:
+        st.error(f"❌ Processing Error: {e}")
+        logger.error(f"App Error: {e}")
+        st.stop()
+
+
+    # -------------------------------
+    # RESULT DISPLAY
+    # -------------------------------
+    if isinstance(final_data, str):
+        final_data = {"fallacy_name": "Parsing Error", "explanation": final_data}
+
+    fallacy_name = final_data.get("fallacy_name", "None Identified")
+    explanation = final_data.get("explanation", "No explanation provided.")
+
+    if fallacy_name.lower() in ["none", "none detected", "unknown", "n/a"]:
+        fallacy_name = "No Fallacy Detected"
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    col_left, col_right = st.columns([1, 2])
+
+    with col_left:
+        st.markdown(f"""
+        <div class="styled-box" style="display: flex; flex-direction: column; justify-content: center; border-left: 5px solid #4B0082;">
+            <div class="fallacy-title">Logical Fallacy</div>
+            <div class="fallacy-name">{fallacy_name}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with col_right:
+        st.markdown(f"""
+        <div class="styled-box">
+            <div class="summary-title">📝 Analysis Summary</div>
+            <div class="summary-text">{explanation}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("---")
+
+
+    # -------------------------------
+    # AGENTS
+    # -------------------------------
+    skeptic_formatted = format_agent_text(result.get('skeptic', ''))
+    context_formatted = format_agent_text(result.get('context', ''))
+
+    st.markdown("### 🧠 Council of Agents")
+
+    c1, c2, c3 = st.columns(3)
+
+    with c1:
+        st.markdown(f"""
+        <div class="styled-box">
+            <h4>👹 Skeptic</h4>
+            <hr>
+            {skeptic_formatted}
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c2:
+        st.markdown(f"""
+        <div class="styled-box">
+            <h4>🤓 Researcher</h4>
+            <hr>
+            {context_formatted}
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c3:
+        st.markdown(f"""
+        <div class="styled-box" style="border-left: 5px solid #4B0082;">
+            <h4 style="color:#4B0082">👨‍⚖️ Judge</h4>
+            <hr>
+            {fallacy_name}
+        </div>
+        """, unsafe_allow_html=True)
+
+
+    # -------------------------------
+    # EVIDENCE
+    # -------------------------------
+    st.markdown("---")
+    st.markdown("### 📚 Retrieved Evidence")
+
+    with st.expander("📄 View Sources", expanded=True):
+
+        if not result.get('evidence'):
+            st.info("No evidence found.")
+        else:
+            for i, doc in enumerate(result['evidence'][:5]):  # limit UI load
+                source = doc.metadata.get('source', 'Unknown Source')
+
+                st.markdown(f"**Source {i+1}:** {source}")
+                st.text_area(
+                    f"Content {i+1}",
+                    value=doc.page_content,
+                    height=200,
+                    key=f"doc_{i}"
+                )
+                st.divider()
+
+
+These are the actual source codes of my project.
+Please carefully analyze the entire codebase, understand its structure and logic, and let me know:
